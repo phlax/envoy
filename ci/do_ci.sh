@@ -1192,10 +1192,15 @@ case $CI_TARGET in
             # Strip locally: the client downloads the release binaries anyway (the release tarball
             # and the images are built locally), while a remote strip waits on a worker fetching the
             # freshly linked binary (~30s).
+            # Staging: the build profile, uploaded (`profile.<arch>`) to see where the time goes.
+            mkdir -p "${ENVOY_BUILD_DIR}/profile"
             bazel build "${BAZEL_BUILD_OPTIONS[@]}" "${BAZEL_RELEASE_OPTIONS[@]}" \
                   "${PUBLISH_OPTIONS[@]}" \
                   --remote_download_toplevel \
                   --modify_execution_info=CcStrip=+no-remote-exec \
+                  --profile="${ENVOY_BUILD_DIR}/profile/publish.profile.gz" \
+                  --noslim_profile \
+                  --experimental_profile_include_target_label \
                   "${PUBLISH_TARGETS[@]}"
             # The outputs are large (several GB): hardlink them where they are on the same filesystem
             # (bazel replaces its outputs rather than writing to them), else copy them (dereferenced: some

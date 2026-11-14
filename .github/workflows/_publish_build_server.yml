@@ -76,3 +76,4 @@ jobs:
             && (vars.ENVOY_CI_RELEASE || github.repository == 'envoyproxy/envoy')
             && 'release.signed: {path: container/envoy/release.signed.tar.zst, compression-level: 0}'
             || '' }}
+        profile.x64: container/envoy/x64/profile
