@@ -66,6 +66,23 @@ jobs:
             export NO_BUILD_SETUP=1
           steps-pre: |
             - run: |
+                # Use the containerd image store
+                #
+                # BuildKit can only read or write a build cache with it, and it is not what the
+                # Docker of the runner uses. This is to see what it costs, with no build cache:
+                # it is before the images of Envoy are loaded, as they are then stored with it.
+                DAEMON_JSON=/etc/docker/daemon.json
+                sudo mkdir -p /etc/docker
+                if [[ ! -s "$DAEMON_JSON" ]]; then
+                    echo '{}' | sudo tee "$DAEMON_JSON" > /dev/null
+                fi
+                sudo jq '.features["containerd-snapshotter"] = true' "$DAEMON_JSON" > "${RUNNER_TEMP}/daemon.json"
+                sudo cp "${RUNNER_TEMP}/daemon.json" "$DAEMON_JSON"
+                cat "$DAEMON_JSON"
+                sudo systemctl restart docker
+                docker info -f 'Docker {{.ServerVersion}}: {{.Driver}} {{json .DriverStatus}}'
+              shell: bash
+            - run: |
                 # Install expected host packages
                 export DEBIAN_FRONTEND=noninteractive
                 sudo apt-get -qq update -y
