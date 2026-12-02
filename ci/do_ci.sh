@@ -1390,11 +1390,18 @@ case $CI_TARGET in
             fi
         done
         EXAMPLE_IMAGE_IDS="$(IFS=,; echo "${EXAMPLE_IMAGES[*]}")"
+        EXAMPLE_OPTIONS=()
+        # A file that tells the examples to build their images with a build cache, and how (see
+        # `EXAMPLES_BUILD_CACHE_ENV`, in their `verify-common.sh`).
+        if [[ -n "${EXAMPLES_BUILD_CACHE_ENV:-}" ]]; then
+            EXAMPLE_OPTIONS+=("--test_env=EXAMPLES_BUILD_CACHE_ENV=${EXAMPLES_BUILD_CACHE_ENV}")
+        fi
         bazel test \
               --config=ci \
               --config=examples \
               --@envoy-examples//:envoy-version=dev \
               --@envoy-examples//:envoy-image-id="${EXAMPLE_IMAGE_IDS}" \
+              "${EXAMPLE_OPTIONS[@]}" \
               @envoy-examples//:verify_examples
         popd
         ;;

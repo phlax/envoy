@@ -100,6 +100,33 @@ jobs:
               shell: bash
             - run: docker images | grep envoy
               shell: bash
+            # The images of the examples that take longest to build are built with a build cache,
+            # which is read from the cache of GitHub Actions (`EXAMPLES_BUILD_CACHE_*`, in the
+            # `verify-common.sh` of the examples).
+            #
+            # It is only read here. This workflow is started by another (`Envoy/Publish`), so
+            # GitHub gives its jobs a token for the cache that cannot write to it, whatever
+            # they are run for. It is written by `_request_cache_examples.yml`.
+            #
+            # BuildKit needs that token, which only an action is given.
+            - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9
+              with:
+                script: |
+                  for (const name of ['ACTIONS_RUNTIME_TOKEN', 'ACTIONS_RESULTS_URL', 'ACTIONS_CACHE_URL', 'ACTIONS_CACHE_SERVICE_V2']) {
+                    core.exportVariable(name, process.env[name] || '')
+                  }
+            - run: |
+                # Configure the build cache of the examples
+                BUILD_CACHE_ENV="${RUNNER_TEMP}/examples-build-cache.env"
+                {
+                    printf 'EXAMPLES_BUILD_CACHE_EXAMPLES=%q\n' "dynamic-mod-rust single-page-app dynamic-config-cp ext_authz grpc-bridge"
+                    printf 'EXAMPLES_BUILD_CACHE_FROM=gha\n'
+                    for name in ACTIONS_RUNTIME_TOKEN ACTIONS_RESULTS_URL ACTIONS_CACHE_URL ACTIONS_CACHE_SERVICE_V2; do
+                        printf '%s=%q\n' "$name" "${!name}"
+                    done
+                } > "$BUILD_CACHE_ENV"
+                echo "EXAMPLES_BUILD_CACHE_ENV=${BUILD_CACHE_ENV}" >> "$GITHUB_ENV"
+              shell: bash
 
   distroless:
     secrets:

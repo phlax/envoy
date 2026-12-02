@@ -1,0 +1,28 @@
+name: Examples/Build cache
+
+# Writes the build cache of the examples again, by hand (see `_request_cache_examples.yml`). It is
+# otherwise written from the request, for a push, when there is none for the version of the examples.
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  cache:
+    if: ${{ github.repository == 'envoyproxy/envoy' || vars.ENVOY_CI }}
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/_request_cache_examples.yml
+    secrets:
+      app-id: ${{ secrets.ENVOY_CI_MUTEX_APP_ID }}
+      app-key: ${{ secrets.ENVOY_CI_MUTEX_APP_KEY }}
+    with:
+      # A key of its own, so that it is always written
+      key: examples-build-cache-manual-${{ github.run_id }}

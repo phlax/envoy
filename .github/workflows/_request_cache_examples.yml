@@ -1,0 +1,132 @@
+name: Request/cache (prime examples)
+
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+    secrets:
+      app-id:
+        required: true
+      app-key:
+        required: true
+    inputs:
+      key:
+        description: The key of the marker that says that the build cache was written
+        type: string
+        required: true
+      lock-repository:
+        type: string
+        default: envoyproxy/ci-mutex
+
+## Build cache of the examples
+#
+# The examples are all verified again whenever Envoy is built (`_publish_verify.yml`). Of the time
+# that their images take to build, most is of a few of them, where it is their dependencies and
+# their compiles that take it, and not Envoy. Those are built with a build cache, which BuildKit
+# reads from the cache of GitHub Actions (`EXAMPLES_BUILD_CACHE_*`, in the `verify-common.sh` of
+# the examples).
+#
+# This workflow writes it, for a version of the examples, by running them as they are run where they
+# are verified: with Bazel, from here. What an image is built from has to be the same for its build
+# cache to be used, and what Bazel gives a test of the examples is not the same, as files, as a
+# checkout of them. It is only read where the examples are verified.
+
+env:
+  _TS_0: &ts-appauth envoyproxy/toolshed/actions/appauth@e0d2ffaac17df9f2cb36ff437b87d0d00d265335
+  _TS_1: &ts-cache-prime envoyproxy/toolshed/actions/cache/prime@e0d2ffaac17df9f2cb36ff437b87d0d00d265335
+  # These are also in `_publish_verify.yml`
+  EXAMPLES: dynamic-mod-rust single-page-app dynamic-config-cp ext_authz grpc-bridge
+
+jobs:
+  examples:
+    permissions:
+      # To see that the build cache was written
+      actions: read
+      contents: read
+    runs-on: ubuntu-24.04
+    name: Prime examples build cache
+    # The other workflows only start if this one passes, and the examples can be verified
+    # without their build cache.
+    continue-on-error: true
+    steps:
+    - uses: *ts-appauth
+      id: appauth
+      name: Appauth (mutex lock)
+      with:
+        app_id: ${{ secrets.app-id }}
+        key: ${{ secrets.app-key }}
+    # This is only run for a push, or by hand, so this is not what a PR has requested.
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+    - name: Use the containerd image store
+      # BuildKit can only write a build cache with it.
+      run: |
+        DAEMON_JSON=/etc/docker/daemon.json
+        sudo mkdir -p /etc/docker
+        if [[ ! -s "$DAEMON_JSON" ]]; then
+            echo '{}' | sudo tee "$DAEMON_JSON" > /dev/null
+        fi
+        sudo jq '.features["containerd-snapshotter"] = true' "$DAEMON_JSON" > "${RUNNER_TEMP}/daemon.json"
+        sudo cp "${RUNNER_TEMP}/daemon.json" "$DAEMON_JSON"
+        sudo systemctl restart docker
+        docker info -f 'Docker {{.ServerVersion}}: {{.Driver}} {{json .DriverStatus}}'
+    - run: |
+        export DEBIAN_FRONTEND=noninteractive
+        sudo apt-get -qq update -y
+        sudo apt-get -qq install -y --no-install-recommends gettext yq
+    # BuildKit needs the token for the cache, which only an action is given.
+    - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9
+      with:
+        script: |
+          for (const name of ['ACTIONS_RUNTIME_TOKEN', 'ACTIONS_RESULTS_URL', 'ACTIONS_CACHE_URL', 'ACTIONS_CACHE_SERVICE_V2']) {
+            core.exportVariable(name, process.env[name] || '')
+          }
+    # What is saved with the key is only a marker, that says that the build cache was written
+    # for this version: the build cache itself is what BuildKit writes as the examples are built.
+    - uses: *ts-cache-prime
+      id: prime
+      name: Prime examples build cache (${{ inputs.key }})
+      with:
+        key: ${{ inputs.key }}
+        lock-token: ${{ steps.appauth.outputs.token }}
+        lock-repository: ${{ inputs.lock-repository }}
+        mount-tmpfs: false
+        run-as-sudo: false
+        change-directory: false
+        command: |
+          export EXAMPLES_BUILD_CACHE_ENV="${RUNNER_TEMP}/examples-build-cache.env"
+          {
+              printf 'EXAMPLES_BUILD_CACHE_EXAMPLES=%q\n' "$EXAMPLES"
+              printf 'EXAMPLES_BUILD_CACHE_FROM=gha\n'
+              printf 'EXAMPLES_BUILD_CACHE_TO=gha\n'
+              for name in ACTIONS_RUNTIME_TOKEN ACTIONS_RESULTS_URL ACTIONS_CACHE_URL ACTIONS_CACHE_SERVICE_V2; do
+                  printf '%s=%q\n' "$name" "${!name}"
+              done
+          } > "$EXAMPLES_BUILD_CACHE_ENV"
+          targets=()
+          for example in $EXAMPLES; do
+              targets+=("@envoy-examples//:${example}_result")
+          done
+          # As `ci/do_ci.sh verify_examples`, with the `dev` images that are published
+          cd "${GITHUB_WORKSPACE}/docs"
+          bazel test \
+              --config=examples \
+              --@envoy-examples//:envoy-version=dev \
+              --test_env=EXAMPLES_BUILD_CACHE_ENV="$EXAMPLES_BUILD_CACHE_ENV" \
+              --test_output=errors \
+              "${targets[@]}"
+          # A build does not fail if its cache cannot be written, so check that there is one
+          # for each of the examples before saying that it was
+          for example in $EXAMPLES; do
+              caches="repos/${GITHUB_REPOSITORY}/actions/caches?key=index-dev-${example}-"
+              written=$(gh api "$caches" -q .total_count)
+              echo "${example}: ${written} indexes"
+              if [[ "$written" == 0 ]]; then
+                  echo "::error::No build cache was written for ${example}"
+                  exit 1
+              fi
+          done
+          date -u > "${CACHE_PATH}/written"
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BUILDKIT_PROGRESS: plain

@@ -47,6 +47,7 @@ jobs:
       pull-requests: read
     outputs:
       env: ${{ steps.data.outputs.value }}
+      caches: ${{ steps.caches.outputs.value }}
       config: ${{ steps.config.outputs.config }}
     steps:
     - uses: *ts-jq
@@ -84,6 +85,37 @@ jobs:
         token: ${{ secrets.GITHUB_TOKEN }}
         vars: ${{ toJSON(vars) }}
         working-directory: requested
+
+    # The build cache of the examples (see `_request_cache_examples.yml`) is for a version of
+    # them. As everything from the checkout, the version is only read, and is checked.
+    - name: Examples version
+      id: examples
+      run: |
+        VERSION="$(sed -n 's/^bazel_dep(name = "envoy-examples", version = "\(.*\)\.envoy")$/\1/p' requested/docs/MODULE.bazel)"
+        if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::warning::No version of the examples in docs/MODULE.bazel"
+            VERSION=""
+        fi
+        echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+    - name: Check examples build cache
+      id: cache-exists-examples
+      if: steps.examples.outputs.version
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        lookup-only: true
+        path: /tmp/cache
+        key: examples-build-cache-2-${{ steps.examples.outputs.version }}
+    - name: Caches
+      uses: *ts-jq
+      id: caches
+      with:
+        input-format: yaml
+        input: |
+          examples:
+            version: "${{ steps.examples.outputs.version }}"
+            cached: ${{ steps.cache-exists-examples.outputs.cache-hit || 'false' }}
+        filter: |
+          .
 
     - name: Request summary
       id: summary
@@ -192,6 +224,27 @@ jobs:
               $link,
               "linked-title": $linkedTitle}
           | del(.config.tables)
+
+  # Only a workflow that is run for a push can write to the cache: one that is run for a PR, or
+  # that is started by another workflow (as `Envoy/Verify` is, where the cache is read) cannot.
+  cache:
+    permissions:
+      # To see that the build cache was written
+      actions: read
+      contents: read
+    if: >-
+      ${{ (github.repository == 'envoyproxy/envoy' || vars.ENVOY_CI)
+          && github.event_name == 'push'
+          && needs.incoming.outputs.caches
+          && fromJSON(needs.incoming.outputs.caches).examples.version != ''
+          && ! fromJSON(needs.incoming.outputs.caches).examples.cached }}
+    needs: incoming
+    uses: ./.github/workflows/_request_cache_examples.yml
+    secrets:
+      app-id: ${{ secrets.lock-app-id }}
+      app-key: ${{ secrets.lock-app-key }}
+    with:
+      key: examples-build-cache-2-${{ fromJSON(needs.incoming.outputs.caches).examples.version }}
 
   checks:
     if: ${{ github.repository == 'envoyproxy/envoy' || vars.ENVOY_CI }}
