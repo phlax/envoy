@@ -68,6 +68,20 @@ arch_alias_ext.alias(
 )
 use_repo(arch_alias_ext, "clang_platform")
 
+# HACK: remove before merge. Tests the examples docs with `yamlinclude` (envoyproxy/examples, phlax:docs-yaml-include).
+git_override(
+    module_name = "envoy-examples",
+    commit = "8b0d72a6863edb843fbcc6796d00adba4ad1b054",
+    remote = "https://github.com/phlax/examples",
+)
+
+git_override(
+    module_name = "envoy-example-filter-cc",
+    commit = "8b0d72a6863edb843fbcc6796d00adba4ad1b054",
+    remote = "https://github.com/phlax/examples",
+    strip_prefix = "filter-cc",
+)
+
 # HACK: remove before merge. Uses envoyproxy/toolshed#5758 (landed, not yet released).
 git_override(
     module_name = "envoy_toolshed",
