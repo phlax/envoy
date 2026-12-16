@@ -1,8 +1,12 @@
 #include "test/integration/integration_test.h"
 
+#include <chrono>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "envoy/config/bootstrap/v3/bootstrap.pb.h"
+#include "envoy/config/core/v3/base.pb.h"
 #include "envoy/config/listener/v3/listener.pb.h"
 #include "envoy/config/route/v3/route_components.pb.h"
 #include "envoy/extensions/filters/network/http_connection_manager/v3/http_connection_manager.pb.h"
@@ -13,6 +17,7 @@
 #include "source/common/api/os_sys_calls_impl_linux.h"
 #endif
 #include "source/common/common/cpu_affinity.h"
+#include "source/common/grpc/common.h"
 #include "source/common/http/header_map_impl.h"
 #include "source/common/http/headers.h"
 #include "source/common/network/socket_option_factory.h"
@@ -3246,5 +3251,79 @@ TEST_P(IntegrationTest, TestDuplicatedContentLengthDifferentValue) {
   sendRawHttpAndWaitForResponse(lookupPort("http"), full_request.c_str(), &response, false);
   EXPECT_THAT(response, StartsWith("HTTP/1.1 400 Bad Request\r\n"));
 }
+
+// Repro for FakeStream::waitForGrpcMessage with a message that arrives in several chunks: the
+// first chunk is in the stream when the wait starts, the others arrive while it waits.
+void expectGrpcMessageInChunks(Event::Dispatcher& dispatcher, FakeStream& stream, size_t payload,
+                               const std::vector<size_t>& chunk_sizes) {
+  envoy::config::core::v3::DataSource message;
+  message.set_inline_string(std::string(payload, 'x'));
+  const std::string bytes = Grpc::Common::serializeToGrpcFrame(message)->toString();
+  size_t total = 0;
+  for (size_t size : chunk_sizes) {
+    total += size;
+  }
+  ASSERT_EQ(bytes.size(), total);
+
+  std::vector<std::string> chunks;
+  size_t offset = 0;
+  for (size_t size : chunk_sizes) {
+    chunks.push_back(bytes.substr(offset, size));
+    offset += size;
+  }
+
+  // The first chunk is there before the wait.
+  Buffer::OwnedImpl first(chunks[0]);
+  stream.decodeData(first, false);
+
+  // The others arrive later, well apart, from another thread as they do from the fake upstream's
+  // (the dispatcher can't be used: it is run by the wait with the stream's lock held).
+  std::thread sender([&]() {
+    for (size_t i = 1; i < chunks.size(); ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(i == 1 ? 50 : 300));
+      Buffer::OwnedImpl data(chunks[i]);
+      stream.decodeData(data, false);
+    }
+  });
+
+  envoy::config::core::v3::DataSource received;
+  const auto result = stream.waitForGrpcMessage(dispatcher, received, std::chrono::seconds(3));
+  sender.join();
+  ASSERT_TRUE(result) << result.message();
+  EXPECT_EQ(message.inline_string(), received.inline_string());
+}
+
+// A message with a 3 byte payload (8 bytes with its header), in a chunk of 6 bytes and one of 2.
+TEST_P(IntegrationTest, FakeStreamGrpcMessageSmallInTwoChunks) {
+  initialize();
+  codec_client_ = makeHttpConnection(lookupPort("http"));
+  codec_client_->startRequest(
+      Http::TestRequestHeaderMapImpl{{":method", "POST"},
+                                     {":path", "/test"},
+                                     {":scheme", "http"},
+                                     {":authority", "host"},
+                                     {"content-type", "application/grpc"}});
+  ASSERT_TRUE(fake_upstreams_[0]->waitForHttpConnection(*dispatcher_, fake_upstream_connection_));
+  ASSERT_TRUE(fake_upstream_connection_->waitForNewStream(*dispatcher_, upstream_request_));
+  expectGrpcMessageInChunks(*dispatcher_, *upstream_request_, 1, {6, 2});
+  codec_client_->close();
+}
+
+// A message with a 100 byte payload (105 bytes with its header), in chunks of 15, 85 and 5 bytes.
+TEST_P(IntegrationTest, FakeStreamGrpcMessageInThreeChunks) {
+  initialize();
+  codec_client_ = makeHttpConnection(lookupPort("http"));
+  codec_client_->startRequest(
+      Http::TestRequestHeaderMapImpl{{":method", "POST"},
+                                     {":path", "/test"},
+                                     {":scheme", "http"},
+                                     {":authority", "host"},
+                                     {"content-type", "application/grpc"}});
+  ASSERT_TRUE(fake_upstreams_[0]->waitForHttpConnection(*dispatcher_, fake_upstream_connection_));
+  ASSERT_TRUE(fake_upstream_connection_->waitForNewStream(*dispatcher_, upstream_request_));
+  expectGrpcMessageInChunks(*dispatcher_, *upstream_request_, 98, {15, 85, 5});
+  codec_client_->close();
+}
+
 
 } // namespace Envoy
