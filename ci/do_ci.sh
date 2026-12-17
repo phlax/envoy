@@ -654,7 +654,7 @@ case $CI_TARGET in
             --runs_per_test="${ENVOY_DEFLAKE_RUNS}"
             --cache_test_results=no)
         # The extra arguments are passed on to the child of a death test, which rejects them.
-        if [[ "${ENVOY_DEFLAKE_TRACE:-true}" != "false" ]]; then
+        if [[ "${ENVOY_DEFLAKE_TRACE:-false}" != "false" ]]; then
             _BAZEL_ARGS+=(--test_arg=-- --test_arg="-l trace")
         fi
         if [[ -n "$ENVOY_DEFLAKE_JOBS" ]]; then
