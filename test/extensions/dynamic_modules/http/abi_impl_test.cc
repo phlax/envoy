@@ -5099,6 +5099,21 @@ TEST(ABIImpl, LabeledMetricCacheMemory) {
   }
   const size_t full_bytes = full_memory.consumedBytes();
   EXPECT_EQ(cache->sizeForTest(), ThreadLocalMetricVecCache::MaxEntries);
+  // DIAGNOSTIC (do not merge): fill two more caches in the same process to see whether the size
+  // varies within a run.
+  std::string diag = absl::StrCat("object=", object_bytes, " full=", full_bytes);
+  for (int round = 0; round < 2; round++) {
+    Memory::TestUtil::MemoryTest again;
+    auto another = std::make_shared<ThreadLocalMetricVecCache>();
+    for (size_t i = 0; i < ThreadLocalMetricVecCache::MaxEntries; i++) {
+      const std::string index = absl::StrCat(i);
+      value.replace(0, index.size(), index);
+      envoy_dynamic_module_type_module_buffer label{value.data(), value.size()};
+      another->insert(ThreadLocalMetricVecCache::makeKey(1, &label, 1, buffer), counter);
+    }
+    absl::StrAppend(&diag, " again", round, "=", again.consumedBytes());
+  }
+  ADD_FAILURE() << "DIAG " << diag << " mode=" << static_cast<int>(Memory::TestUtil::MemoryTest::mode());
   EXPECT_MEMORY_LE(full_bytes, 400 * 1024);
 }
 
